@@ -1,0 +1,137 @@
+# Compila CEF con H.264 y AAC. Solo se lanza a mano: pestaña "Actions" → "Compilar CEF" → "Run workflow".
+name: Compilar CEF
+
+on: workflow_dispatch
+
+permissions:
+  contents: read # no puede escribir en el repositorio ni publicar nada
+
+concurrency: compilar-cef
+
+env:
+  MINUTO_LIMITE: "300" # GitHub corta a los 360: la hora restante es para guardar y subir
+
+jobs:
+  pruebas:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      # Las acciones van fijadas por su commit: así nadie puede cambiarlas por otras.
+      - &codigo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: brew list gnu-tar || brew install gnu-tar
+      - run: ./pruebas.sh
+
+  tramo-1:
+    needs: pruebas
+    runs-on: xcode-27
+    timeout-minutes: 360
+    env: { TRAMO: "1" }
+    outputs:
+      situacion: ${{ steps.compilar.outputs.situacion }}
+    steps:
+      - &inicio
+        name: Apuntar la hora de inicio
+        run: echo "INICIO=$(date +%s)" >> "$GITHUB_ENV"
+      - *codigo
+      - &python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - &preparar
+        name: Preparar la máquina
+        run: ./compilar.sh preparar
+      - name: Descargar CEF y Chromium
+        run: ./compilar.sh descargar
+      - &compilar
+        name: Compilar
+        id: compilar
+        run: ./compilar.sh compilar
+      - &empaquetar
+        name: Empaquetar
+        if: steps.compilar.outputs.situacion == 'terminado'
+        run: ./compilar.sh empaquetar
+      - &resultado
+        name: Subir el resultado
+        if: steps.compilar.outputs.situacion == 'terminado'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cef-con-codecs
+          path: ${{ runner.temp }}/resultado
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - &guardar
+        name: Guardar para el siguiente tramo
+        if: steps.compilar.outputs.situacion == 'sigue'
+        run: ./compilar.sh guardar
+      - &subir
+        name: Subir lo guardado
+        if: steps.compilar.outputs.situacion == 'sigue'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: estado-${{ env.TRAMO }}
+          path: ${{ runner.temp }}/estado
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+
+  tramo-2:
+    needs: tramo-1
+    if: needs.tramo-1.outputs.situacion == 'sigue'
+    runs-on: xcode-27
+    timeout-minutes: 360
+    env: { TRAMO: "2", ANTERIOR: "1" }
+    outputs:
+      situacion: ${{ steps.compilar.outputs.situacion }}
+    steps: &continuar
+      - *inicio
+      - *codigo
+      - *python
+      - *preparar
+      - name: Bajar lo guardado
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: estado-${{ env.ANTERIOR }}
+          path: ${{ runner.temp }}/estado
+      - name: Recuperar lo compilado
+        run: ./compilar.sh recuperar
+      - *compilar
+      - *empaquetar
+      - *resultado
+      - *guardar
+      - *subir
+
+  tramo-3:
+    needs: tramo-2
+    if: needs.tramo-2.outputs.situacion == 'sigue'
+    runs-on: xcode-27
+    timeout-minutes: 360
+    env: { TRAMO: "3", ANTERIOR: "2" }
+    outputs:
+      situacion: ${{ steps.compilar.outputs.situacion }}
+    steps: *continuar
+
+  tramo-4:
+    needs: tramo-3
+    if: needs.tramo-3.outputs.situacion == 'sigue'
+    runs-on: xcode-27
+    timeout-minutes: 360
+    env: { TRAMO: "4", ANTERIOR: "3" }
+    outputs:
+      situacion: ${{ steps.compilar.outputs.situacion }}
+    steps: *continuar
+
+  # Sin este trabajo, quedarse a medias saldría en verde.
+  final:
+    needs: [tramo-1, tramo-2, tramo-3, tramo-4]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "$SITUACIONES"
+          [[ "$SITUACIONES" == *terminado* ]]
+        env:
+          SITUACIONES: ${{ join(needs.*.outputs.situacion, ' ') }}
