@@ -10,6 +10,7 @@ El código es el oficial, de los servidores de CEF y Google, y **no se modifica*
 | `version.sh` | Qué versión se compila. Debe ser la que pide Zodd. |
 | `compilar.sh` | Cada paso: preparar, descargar, compilar, guardar, recuperar y empaquetar. |
 | `.github/workflows/compilar.yml` | El orden de los pasos en GitHub. |
+| `relanzar.py`, `relanzar.yml` | Relanzan solos la compilación si GitHub no tenía un Mac libre. |
 | `instalar.sh` | Coloca el resultado en este Mac, sin tocar el CEF oficial. |
 | `pruebas.sh` | Comprueba los guiones en segundos, sin compilar. |
 
@@ -21,7 +22,9 @@ Antes de compilar se comprueba que H.264 y AAC están en el plan, para no descub
 
 ## Uso
 1. Subir **esta carpeta** a un repositorio público propio (en los privados, los minutos gratuitos de Mac no alcanzan).
-2. Pestaña *Actions* → *Compilar CEF* → *Run workflow*. Si un tramo falla: *Re-run failed jobs*, antes de 2 días.
+2. Pestaña *Actions* → *Compilar CEF* → *Run workflow*. Si GitHub no tiene un Mac libre, cancela a los
+   15 minutos y se relanza solo. Si un tramo falla por otra cosa: icono de relanzar **junto a ese tramo**, antes de 5 días
+   (*Re-run all jobs* empezaría de cero).
 3. Al terminar, descargar `cef-con-codecs`, descomprimir el `.zip` y copiar el SHA-256 del resumen de la ejecución.
 4. `./instalar.sh ruta/al/cef_binary_….tar.bz2 SHA-256`
 5. En `navegador/.cargo/config.toml`, poner en `CEF_PATH` la ruta que indica el instalador. Para volver atrás, la anterior.

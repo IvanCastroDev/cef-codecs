@@ -12,20 +12,7 @@ env:
   MINUTO_LIMITE: "300" # GitHub corta a los 360: la hora restante es para guardar y subir
 
 jobs:
-  pruebas:
-    runs-on: xcode-27
-    timeout-minutes: 15
-    steps:
-      # Las acciones van fijadas por su commit: así nadie puede cambiarlas por otras.
-      - &codigo
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: brew list gnu-tar || brew install gnu-tar
-      - run: ./pruebas.sh
-
   tramo-1:
-    needs: pruebas
     runs-on: xcode-27
     timeout-minutes: 360
     env: { TRAMO: "1" }
@@ -35,7 +22,11 @@ jobs:
       - &inicio
         name: Apuntar la hora de inicio
         run: echo "INICIO=$(date +%s)" >> "$GITHUB_ENV"
-      - *codigo
+      # Las acciones van fijadas por su commit: así nadie puede cambiarlas por otras.
+      - &codigo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - &python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -43,6 +34,8 @@ jobs:
       - &preparar
         name: Preparar la máquina
         run: ./compilar.sh preparar
+      - name: Pasar las pruebas de los guiones
+        run: ./pruebas.sh
       - name: Descargar CEF y Chromium
         run: ./compilar.sh descargar
       - &compilar
@@ -63,6 +56,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
+          overwrite: true
       - &guardar
         name: Guardar para el siguiente tramo
         if: steps.compilar.outputs.situacion == 'sigue'
@@ -76,7 +70,12 @@ jobs:
           path: ${{ runner.temp }}/estado
           if-no-files-found: error
           compression-level: 0
-          retention-days: 2
+          retention-days: 5
+          overwrite: true
+      - &agotado
+        name: Avisar si no quedan tramos
+        if: steps.compilar.outputs.situacion == 'sigue' && env.TRAMO == '4'
+        run: echo "::error::No ha terminado en 4 tramos; hay que añadir otro." && exit 1
 
   tramo-2:
     needs: tramo-1
@@ -103,6 +102,7 @@ jobs:
       - *resultado
       - *guardar
       - *subir
+      - *agotado
 
   tramo-3:
     needs: tramo-2
@@ -123,15 +123,3 @@ jobs:
     outputs:
       situacion: ${{ steps.compilar.outputs.situacion }}
     steps: *continuar
-
-  # Sin este trabajo, quedarse a medias saldría en verde.
-  final:
-    needs: [tramo-1, tramo-2, tramo-3, tramo-4]
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - run: |
-          echo "$SITUACIONES"
-          [[ "$SITUACIONES" == *terminado* ]]
-        env:
-          SITUACIONES: ${{ join(needs.*.outputs.situacion, ' ') }}

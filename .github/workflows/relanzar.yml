@@ -1,0 +1,27 @@
+# Cada 15 minutos mira si la compilación se quedó sin máquina y, en ese caso, la relanza.
+# Para apagarlo: pestaña "Actions" → "Relanzar" → menú "…" → "Disable workflow".
+name: Relanzar
+
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  checks: read # leer por qué se canceló
+  actions: write # relanzar
+
+concurrency: relanzar
+
+jobs:
+  relanzar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 relanzar.py
+        env:
+          GH_TOKEN: ${{ github.token }}

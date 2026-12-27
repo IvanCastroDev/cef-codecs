@@ -66,6 +66,19 @@ prueba "y los mismos enlaces" 0 "con espacios" cat "$TRABAJO/enlace"
 # --- seguridad en este equipo
 prueba "'preparar' se niega a borrar nada fuera de GitHub" 1 "solo se puede usar" env -u GITHUB_ACTIONS ./compilar.sh preparar
 
+# --- relanzar
+relanza() { # conclusión, pasos, aviso → ¿se relanza?
+  python3 -c "
+import relanzar
+t = [{'id': 1, 'name': 'tramo-2', 'conclusion': '$1', 'steps': $2}]
+print('relanza' if relanzar.trabajo_sin_maquina(t, lambda id: [{'message': '$3'}]) else 'no toca')"
+}
+export PYTHONDONTWRITEBYTECODE=1
+aviso="The job was not acquired by Runner of type hosted even after multiple attempts"
+prueba "se relanza si no hubo máquina" 0 "relanza" relanza cancelled "[]" "$aviso"
+prueba "no si se canceló a mano" 0 "no toca" relanza cancelled "[]" "The run was canceled"
+prueba "ni si falló la compilación" 0 "no toca" relanza failure "[1]" "Process completed with exit code 1."
+
 # --- instalación
 nombre="cef_binary_${CEF_VERSION}_macosarm64_minimal"
 mkdir -p "$T/$nombre/Release/Chromium Embedded Framework.framework" "$T/$nombre"/{cmake,include,libcef_dll}
