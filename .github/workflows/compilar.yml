@@ -38,14 +38,17 @@ jobs:
         run: ./pruebas.sh
       - name: Descargar CEF y Chromium
         run: ./compilar.sh descargar
+        env: { CLAVE_PARCHES: "${{ secrets.CLAVE_PARCHES }}" }
       - &compilar
         name: Compilar
         id: compilar
         run: ./compilar.sh compilar
+        env: { CLAVE_PARCHES: "${{ secrets.CLAVE_PARCHES }}" }
       - &empaquetar
         name: Empaquetar
         if: steps.compilar.outputs.situacion == 'terminado'
         run: ./compilar.sh empaquetar
+        env: { CLAVE_PARCHES: "${{ secrets.CLAVE_PARCHES }}" }
       - &resultado
         name: Subir el resultado
         if: steps.compilar.outputs.situacion == 'terminado'
@@ -61,6 +64,7 @@ jobs:
         name: Guardar para el siguiente tramo
         if: steps.compilar.outputs.situacion == 'sigue'
         run: ./compilar.sh guardar
+        env: { CLAVE_PARCHES: "${{ secrets.CLAVE_PARCHES }}" }
       - &subir
         name: Subir lo guardado
         if: steps.compilar.outputs.situacion == 'sigue'
@@ -70,6 +74,16 @@ jobs:
           path: ${{ runner.temp }}/estado
           if-no-files-found: error
           compression-level: 0
+          retention-days: 5
+          overwrite: true
+      - &registro
+        name: Subir el registro cifrado
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: registro-${{ env.TRAMO }}
+          path: ${{ runner.temp }}/registro-cifrado
+          if-no-files-found: ignore
           retention-days: 5
           overwrite: true
       - &agotado
@@ -97,11 +111,13 @@ jobs:
           path: ${{ runner.temp }}/estado
       - name: Recuperar lo compilado
         run: ./compilar.sh recuperar
+        env: { CLAVE_PARCHES: "${{ secrets.CLAVE_PARCHES }}" }
       - *compilar
       - *empaquetar
       - *resultado
       - *guardar
       - *subir
+      - *registro
       - *agotado
 
   tramo-3:

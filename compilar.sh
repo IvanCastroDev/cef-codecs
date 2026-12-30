@@ -1,5 +1,5 @@
 #!/bin/bash
-# Compila CEF (Chromium) para Mac con Apple Silicon, con H.264 y AAC. Se ejecuta en GitHub Actions.
+# Compila CEF (Chromium) para Mac con Apple Silicon, con H.264, AAC y los parches de Zodd. Se ejecuta en GitHub Actions.
 #
 # GitHub corta cada trabajo a las 6 h y Chromium tarda unas 12, así que se compila por tramos:
 #   tramo 1:   preparar → descargar → compilar → guardar
@@ -8,12 +8,17 @@ set -euo pipefail
 
 RAIZ="$(cd "$(dirname "$0")" && pwd)"
 source "$RAIZ/version.sh"
+source "$RAIZ/cifrado.sh"
 
 TEMP="${RUNNER_TEMP:-/tmp}"
 TRABAJO="${TRABAJO:-$HOME/cef}" # la misma ruta en todos los tramos: Chromium la guarda en sus archivos
 CODIGO="$TRABAJO/chromium/src"
 SALIDA="$CODIGO/out/Release_GN_arm64"
 NINJA="${NINJA:-$CODIGO/third_party/ninja/ninja}"
+CIFRADO="${CIFRADO:-$RAIZ/parches.cifrado}"
+PARCHES="$TEMP/parches" # ya abiertos; solo existen en la máquina de GitHub, que se borra al acabar
+# El registro de GitHub es público, y los avisos del compilador enseñan trozos de código: van a este archivo.
+REGISTRO="$TEMP/registro"
 ESTADO="$TEMP/estado"
 RESULTADO="$TEMP/resultado"
 XCODE="/Applications/Xcode_27.0.app" # el SDK 27.0 es el que usa Chromium 158
@@ -32,6 +37,18 @@ fallar() {
   echo "::error::$*" >&2
   exit 1
 }
+
+# Si algo falla, el registro se sube cifrado.
+sellar_registro() {
+  local codigo=$?
+  if ((codigo != 0)) && [[ -s "$REGISTRO" && -n "$CLAVE" ]]; then
+    mkdir -p "$TEMP/registro-cifrado"
+    gzip -c "$REGISTRO" | cifrar > "$TEMP/registro-cifrado/registro.gz.cifrado"
+    echo "Los detalles están en el registro cifrado de esta ejecución. Para leerlo: ./cifrado.sh abrir"
+  fi
+  exit "$codigo"
+}
+trap sellar_registro EXIT
 
 anotar() { # dato que leen los pasos siguientes del trabajo
   echo "$1"
@@ -57,7 +74,16 @@ preparar() {
   espacio
 }
 
+abrir_parches() {
+  rm -rf "$PARCHES"
+  mkdir -p "$PARCHES"
+  { descifrar < "$CIFRADO" | tar -C "$PARCHES" -xzf -; } 2> /dev/null ||
+    fallar "No se pueden abrir los parches: ¿falta el secreto CLAVE_PARCHES en GitHub, o es de otra clave?"
+  ls "$PARCHES"/*.patch > /dev/null 2>&1 || fallar "No hay parches."
+}
+
 descargar() {
+  abrir_parches # lo primero: si la clave está mal, que se sepa antes de descargar nada
   mkdir -p "$TRABAJO"
   curl -fsSL -o "$TRABAJO/automate-git.py" \
     "https://raw.githubusercontent.com/chromiumembedded/cef/$CEF_COMMIT/tools/automate/automate-git.py"
@@ -73,7 +99,9 @@ descargar() {
   descargada="$(python3 "$CODIGO/cef/tools/cef_version.py" current)"
   [[ "$descargada" == "$CEF_VERSION" ]] || fallar "Se descargó CEF $descargada y se esperaba $CEF_VERSION."
 
-  (cd "$CODIGO/cef" && python3 tools/gclient_hook.py) # prepara la compilación
+  aplicar_parches # antes de preparar: añaden archivos a la compilación
+  # Aplica los parches de CEF y prepara la compilación.
+  (cd "$CODIGO/cef" && python3 tools/gclient_hook.py) >> "$REGISTRO" 2>&1 || fallar "No se pudo preparar la compilación."
   comprobar_codecs
   espacio
 }
@@ -91,37 +119,79 @@ comprobar_codecs() {
   echo "H.264 y AAC están en el plan de compilación."
 }
 
-# Compila hasta terminar o hasta el minuto MINUTO_LIMITE del trabajo. Anota situacion=terminado|sigue.
-compilar() {
-  export DEPOT_TOOLS_UPDATE=0 PATH="$TRABAJO/depot_tools:$PATH"
-  local quedan ninja reloj codigo=0 cortado="$TEMP/cortado"
-  quedan=$((${INICIO:?} + ${MINUTO_LIMITE:-300} * 60 - $(date +%s)))
-  ((quedan > 0)) || fallar "No queda tiempo en este tramo para compilar."
+# Añade a Chromium los cambios de Zodd. Si uno no encaja exacto, para: mejor eso que compilar otra cosa.
+aplicar_parches() {
+  local parche n=0
+  abrir_parches
+  for parche in "$PARCHES"/*.patch; do
+    n=$((n + 1))
+    (cd "$CODIGO" && git apply -p0 --check "$parche" && git apply -p0 "$parche") >> "$REGISTRO" 2>&1 ||
+      fallar "El parche $n no encaja en esta versión de Chromium."
+    # git no se queja si está en la carpeta equivocada y no hace nada: comprobar que ha quedado puesto.
+    [[ -n "$(cd "$CODIGO" && git apply -p0 -R --numstat "$parche" 2>> "$REGISTRO")" ]] &&
+      (cd "$CODIGO" && git apply -p0 -R --check "$parche") >> "$REGISTRO" 2>&1 ||
+      fallar "El parche $n no ha quedado aplicado."
+  done
+  echo "Parches aplicados: $n"
+}
+
+# Los archivos de código que tocan los parches, como los nombra ninja: "archivo^" es "lo que sale de él".
+archivos_parcheados() {
+  sed -nE 's|^\+\+\+ ([^[:space:]]+\.(cc\|mm))$|../../\1^|p' "$PARCHES"/*.patch
+}
+
+# ninja con reloj. Devuelve 0 si termina y 1 si llega la hora; si la compilación falla, se acaba todo.
+ninja_con_reloj() { # qué es, argumentos de ninja…
+  local que="$1" quedan ninja reloj avance codigo=0 cortado="$TEMP/cortado"
+  shift
+  quedan=$((INICIO + ${MINUTO_LIMITE:-300} * 60 - $(date +%s)))
+  ((quedan > 0)) || return 1
   rm -f "$cortado"
 
   # Un proceso por núcleo: la máquina gratuita tiene poca memoria.
-  "$NINJA" -C "$SALIDA" -j "$(sysctl -n hw.ncpu)" cefclient &
+  "$NINJA" -C "$SALIDA" -j "$(sysctl -n hw.ncpu)" "$@" >> "$REGISTRO" 2>&1 &
   ninja=$!
+  # A la vista, solo cuánto lleva: "[1234/56789]".
+  (while sleep "${CADA:-300}"; do tail -n 200 "$REGISTRO" | grep -aoE '^\[[0-9]+/[0-9]+\]' | tail -n 1 || true; done) 2> /dev/null &
+  avance=$!
   # Al llegar la hora pide a ninja que pare: borra lo que tenga a medias y conserva lo demás.
   (sleep "$quedan" && touch "$cortado" && kill -TERM "$ninja") > /dev/null 2>&1 &
   reloj=$!
   wait "$ninja" || codigo=$?
-  pkill -P "$reloj" 2> /dev/null || true
-  kill "$reloj" 2> /dev/null || true
-  wait "$reloj" 2> /dev/null || true
+  for reloj in "$reloj" "$avance"; do
+    pkill -P "$reloj" 2> /dev/null || true
+    kill "$reloj" 2> /dev/null || true
+    wait "$reloj" 2> /dev/null || true
+  done
 
-  espacio
-  if ((codigo == 0)); then
-    anotar situacion=terminado
-  elif [[ -f "$cortado" ]]; then
-    anotar situacion=sigue
-  else
-    fallar "La compilación falló (código $codigo)."
+  ((codigo == 0)) && return 0
+  [[ -f "$cortado" ]] && return 1
+  fallar "$que falló (código $codigo)."
+}
+
+# Compila hasta terminar o hasta el minuto MINUTO_LIMITE del trabajo. Anota situacion=terminado|sigue.
+compilar() {
+  export DEPOT_TOOLS_UPDATE=0 PATH="$TRABAJO/depot_tools:$PATH"
+  local parcheados situacion=sigue
+  abrir_parches
+  ((${INICIO:?} + ${MINUTO_LIMITE:-300} * 60 > $(date +%s))) || fallar "No queda tiempo en este tramo para compilar."
+
+  # Primero lo nuestro, y con todos los errores de una vez (-k 0): si hay un fallo, que salga al principio y no a las
+  # 12 horas. En los tramos siguientes ya está hecho y tarda segundos.
+  parcheados="$(archivos_parcheados)"
+  [[ -n "$parcheados" ]] || fallar "Los parches no contienen código."
+  # shellcheck disable=SC2086 # un argumento por archivo
+  if ninja_con_reloj "El código de los parches" -k 0 $parcheados; then
+    echo "El código de los parches compila."
+    if ninja_con_reloj "La compilación" cefclient; then situacion=terminado; fi
   fi
+  espacio
+  anotar "situacion=$situacion"
 }
 
 # Comprime todo en trozos de 1 GB. gtar va borrando lo ya guardado para no llenar el disco; el formato
-# posix conserva las fechas exactas, que es como ninja sabe qué está ya compilado.
+# posix conserva las fechas exactas, que es como ninja sabe qué está ya compilado. Va cifrado: dentro está el código
+# con los parches puestos, y en un repositorio público cualquiera puede descargarlo.
 guardar() {
   rm -rf "$ESTADO"
   mkdir -p "$ESTADO"
@@ -129,7 +199,7 @@ guardar() {
   if command -v gtar > /dev/null; then tar=(gtar --format=posix --remove-files); fi
   if command -v zstd > /dev/null; then zip=(zstd -q -T0 -6); fi
   "${tar[@]}" -C "$(dirname "$TRABAJO")" -cf - "$(basename "$TRABAJO")" |
-    "${zip[@]}" | split -a 3 -b 1000m - "$ESTADO/parte-"
+    "${zip[@]}" | cifrar | split -a 3 -b 1000m - "$ESTADO/parte-"
   du -sh "$ESTADO"
 }
 
@@ -141,7 +211,7 @@ recuperar() {
   for parte in "$ESTADO"/parte-*; do
     cat "$parte"
     rm "$parte"
-  done | "${unzip[@]}" | "${tar[@]}" -C "$(dirname "$TRABAJO")" -xf -
+  done | descifrar | "${unzip[@]}" | "${tar[@]}" -C "$(dirname "$TRABAJO")" -xf -
   [[ -f "$SALIDA/build.ninja" ]] || fallar "Lo recuperado no contiene la compilación."
   espacio
 }
@@ -151,11 +221,17 @@ empaquetar() {
   rm -rf "$RESULTADO" "$TRABAJO/paquete"
   mkdir -p "$RESULTADO" "$TRABAJO/paquete"
   (cd "$CODIGO/cef/tools" && CEF_ARCHIVE_FORMAT=tar.bz2 python3 make_distrib.py \
-    --output-dir="$TRABAJO/paquete" --ninja-build --arm64-build --minimal --no-symbols --no-docs)
-  mv "$TRABAJO/paquete/$NOMBRE.tar.bz2" "$RESULTADO/"
+    --output-dir="$TRABAJO/paquete" --ninja-build --arm64-build --minimal --no-symbols --no-docs) >> "$REGISTRO" 2>&1 || fallar "No se pudo empaquetar."
+  cifrar < "$TRABAJO/paquete/$NOMBRE.tar.bz2" > "$RESULTADO/$NOMBRE.tar.bz2.cifrado"
   cp "$SALIDA/args.gn" "$RESULTADO/"
+  # Solo avisa: a estas alturas es mejor tener el archivo y mirarlo.
+  local marca
+  abrir_parches
+  for marca in $(sed -nE 's/^\+BASE_FEATURE\(k([A-Za-z0-9]+),.*/\1/p' "$PARCHES"/*.patch); do
+    grep -rqF "$marca" "$TRABAJO/paquete/$NOMBRE/Release" || echo "::warning::El resultado no parece llevar todos los parches."
+  done
   local huella
-  huella="$(shasum -a 256 "$RESULTADO/$NOMBRE.tar.bz2" | cut -d' ' -f1)"
+  huella="$(shasum -a 256 "$RESULTADO/$NOMBRE.tar.bz2.cifrado" | cut -d' ' -f1)"
   echo "SHA-256: $huella"
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     printf 'CEF %s\n\nSHA-256: `%s`\n' "$CEF_VERSION" "$huella" >> "$GITHUB_STEP_SUMMARY"
@@ -163,6 +239,6 @@ empaquetar() {
 }
 
 case "${1:-}" in
-  preparar | descargar | comprobar_codecs | compilar | guardar | recuperar | empaquetar) "$1" ;;
+  preparar | descargar | aplicar_parches | comprobar_codecs | compilar | guardar | recuperar | empaquetar) "$1" ;;
   *) fallar "Uso: compilar.sh preparar|descargar|compilar|guardar|recuperar|empaquetar" ;;
 esac

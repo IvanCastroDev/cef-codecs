@@ -1,1 +1,4 @@
 .DS_Store
+# Los parches solo se suben cifrados.
+*.patch
+/parches/
