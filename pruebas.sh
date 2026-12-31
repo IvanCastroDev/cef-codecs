@@ -122,6 +122,39 @@ prueba "y se recupera en otra máquina" 0 "Espacio libre" ./compilar.sh recupera
 prueba "con las mismas fechas" 0 "$antes" stat -f '%Fm' "$SALIDA/build.ninja"
 prueba "y los mismos enlaces" 0 "con espacios" cat "$TRABAJO/enlace"
 
+# --- aprovechar lo guardado por otra ejecución
+mkdir -p "$codigo/cef/tools" "$ORIGEN_PARCHES/uno"
+echo "print('$CEF_VERSION')" > "$codigo/cef/tools/cef_version.py"
+args true Chrome
+cat > "$ORIGEN_PARCHES/uno/q.patch" <<'FIN'
+diff --git media/a.cc media/a.cc
+--- media/a.cc
++++ media/a.cc
+@@ -1,3 +1,3 @@
+ uno
+-SECRETO
++NUEVO
+ tres
+FIN
+sella
+touch -t 202001010000 "$codigo"/media/*
+guardado() { ./compilar.sh guardar > /dev/null 2>&1; rm -rf "$T/casa"; }
+guardado
+prueba "sobre lo guardado se pone solo el parche que falta" 0 "Parches ya puestos: 1
+Parches aplicados: 1" ./compilar.sh continuar
+prueba "y cambia el código" 0 "NUEVO" cat "$codigo/media/a.cc"
+prueba "lo que no toca conserva su fecha" 0 "2020" stat -f '%Sm' -t '%Y' "$codigo/media/nuevo.mm"
+prueba "y lo que toca no" 1 "" bash -c '[[ "$(stat -f %Sm -t %Y "$1")" == 2020 ]]' _ "$codigo/media/a.cc"
+guardado
+prueba "si ya los lleva todos, no toca nada" 0 "Parches ya puestos: 2
+Parches aplicados: 0" ./compilar.sh continuar
+printf 'uno\ndos\ntres\n' > "$codigo/media/a.cc"
+guardado
+prueba "si no lleva ninguno, se para" 1 "empezar de cero" ./compilar.sh continuar
+echo "print('1.2.3')" > "$codigo/cef/tools/cef_version.py"
+guardado
+prueba "si es de otra versión, se para" 1 "Lo guardado es CEF 1.2.3" ./compilar.sh continuar
+
 # --- seguridad en este equipo
 prueba "'preparar' se niega a borrar nada fuera de GitHub" 1 "solo se puede usar" env -u GITHUB_ACTIONS ./compilar.sh preparar
 

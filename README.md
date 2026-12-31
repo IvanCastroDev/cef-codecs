@@ -8,7 +8,7 @@ El código es el oficial, de los servidores de CEF y Google, más unos cambios p
 | Archivo | Para qué |
 |---|---|
 | `version.sh` | Qué versión se compila. Debe ser la que pide Zodd. |
-| `compilar.sh` | Cada paso: preparar, descargar, compilar, guardar, recuperar y empaquetar. |
+| `compilar.sh` | Cada paso: preparar, descargar o continuar, compilar, guardar, recuperar y empaquetar. |
 | `parches.cifrado` | Los cambios propios, cifrados. |
 | `cifrado.sh` | Crea la clave, cifra los cambios y abre lo que se descarga. |
 | `.github/workflows/compilar.yml` | El orden de los pasos en GitHub. |
@@ -20,13 +20,17 @@ El código es el oficial, de los servidores de CEF y Google, más unos cambios p
 Chromium tarda unas 12 horas y GitHub corta cada trabajo a las 6, así que se compila en tramos de 5 horas: al acabar uno
 se guarda todo comprimido y el siguiente continúa. Hay 4 tramos previstos y se esperan 3.
 
+Si solo han cambiado los parches, no hace falta empezar de cero: `continuar` parte de lo guardado por otra ejecución de la misma versión, le pone los parches que falten y
+compila el resto. Por eso un cambio va en un parche nuevo, sin tocar los anteriores.
+
 Para no descubrir un problema 12 horas después:
 - Antes de compilar se comprueba que H.264 y AAC están en el plan, y que los parches encajan exactos y quedan puestos.
 - Lo primero que se compila son los archivos de los parches, con todos sus errores de una vez. Si hay un fallo, sale en el primer tramo.
 
 ## Uso
 1. Subir **esta carpeta** a un repositorio público propio (en los privados, los minutos gratuitos de Mac no alcanzan).
-2. Pestaña *Actions* → *Compilar CEF* → *Run workflow*. Si GitHub no tiene un Mac libre, cancela a los
+2. Pestaña *Actions* → *Compilar CEF* → *Run workflow*. Los dos campos son para aprovechar lo guardado: el número de la ejecución
+   (el del final de su dirección) y su último `estado-…`, que dura 5 días. Con el primero vacío, empieza de cero. Si GitHub no tiene un Mac libre, cancela a los
    15 minutos y se relanza solo. Si un tramo falla por otra cosa: icono de relanzar **junto a ese tramo**, antes de 5 días
    (*Re-run all jobs* empezaría de cero).
 3. Al terminar, descargar `cef-con-codecs`, descomprimir el `.zip` y copiar el SHA-256 del resumen de la ejecución.

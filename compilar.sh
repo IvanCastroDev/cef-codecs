@@ -3,6 +3,7 @@
 #
 # GitHub corta cada trabajo a las 6 h y Chromium tarda unas 12, así que se compila por tramos:
 #   tramo 1:   preparar → descargar → compilar → guardar
+#              (o preparar → continuar → …, para aprovechar lo guardado por otra ejecución)
 #   siguientes: preparar → recuperar → compilar → guardar, hasta que termine → empaquetar
 set -euo pipefail
 
@@ -119,17 +120,46 @@ comprobar_codecs() {
   echo "H.264 y AAC están en el plan de compilación."
 }
 
+# Para no empezar de cero cuando solo han cambiado los parches: sobre lo guardado por otra ejecución, que ya lleva los
+# primeros, pone los que falten. Solo cambia la fecha de los archivos que tocan, así que ninja recompila lo justo.
+continuar() {
+  recuperar
+  export DEPOT_TOOLS_UPDATE=0 PATH="$TRABAJO/depot_tools:$PATH"
+  local guardada parches n puestos=0
+  guardada="$(python3 "$CODIGO/cef/tools/cef_version.py" current)"
+  [[ "$guardada" == "$CEF_VERSION" ]] || fallar "Lo guardado es CEF $guardada y se esperaba $CEF_VERSION."
+  abrir_parches
+  parches=("$PARCHES"/*.patch)
+  # Un parche puede cambiar lo que puso otro anterior: solo el último puesto se reconoce seguro. Se busca desde el final.
+  for ((n = ${#parches[@]}; n > 0; n--)); do
+    if puesto "${parches[n - 1]}"; then
+      puestos=$n
+      break
+    fi
+  done
+  ((puestos > 0)) || fallar "Lo guardado no lleva ninguno de los parches: hay que empezar de cero."
+  echo "Parches ya puestos: $puestos"
+  poner_parches "${parches[@]:puestos}"
+  comprobar_codecs
+}
+
+puesto() { (cd "$CODIGO" && git apply -p0 -R --check "$1") >> "$REGISTRO" 2>&1; }
+
 # Añade a Chromium los cambios de Zodd. Si uno no encaja exacto, para: mejor eso que compilar otra cosa.
 aplicar_parches() {
-  local parche n=0
   abrir_parches
-  for parche in "$PARCHES"/*.patch; do
+  poner_parches "$PARCHES"/*.patch
+}
+
+poner_parches() {
+  local parche n=0
+  for parche in "$@"; do
     n=$((n + 1))
     (cd "$CODIGO" && git apply -p0 --check "$parche" && git apply -p0 "$parche") >> "$REGISTRO" 2>&1 ||
       fallar "El parche $n no encaja en esta versión de Chromium."
     # git no se queja si está en la carpeta equivocada y no hace nada: comprobar que ha quedado puesto.
     [[ -n "$(cd "$CODIGO" && git apply -p0 -R --numstat "$parche" 2>> "$REGISTRO")" ]] &&
-      (cd "$CODIGO" && git apply -p0 -R --check "$parche") >> "$REGISTRO" 2>&1 ||
+      puesto "$parche" ||
       fallar "El parche $n no ha quedado aplicado."
   done
   echo "Parches aplicados: $n"
@@ -239,6 +269,6 @@ empaquetar() {
 }
 
 case "${1:-}" in
-  preparar | descargar | aplicar_parches | comprobar_codecs | compilar | guardar | recuperar | empaquetar) "$1" ;;
-  *) fallar "Uso: compilar.sh preparar|descargar|compilar|guardar|recuperar|empaquetar" ;;
+  preparar | descargar | continuar | aplicar_parches | comprobar_codecs | compilar | guardar | recuperar | empaquetar) "$1" ;;
+  *) fallar "Uso: compilar.sh preparar|descargar|continuar|compilar|guardar|recuperar|empaquetar" ;;
 esac

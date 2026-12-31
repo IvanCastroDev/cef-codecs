@@ -1,10 +1,20 @@
 # Compila CEF con H.264 y AAC. Solo se lanza a mano: pestaña "Actions" → "Compilar CEF" → "Run workflow".
 name: Compilar CEF
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      ejecucion:
+        description: "Aprovechar lo guardado por otra ejecución: su número. Vacío: empezar de cero"
+        type: string
+      estado:
+        description: "Qué guardado de esa ejecución (el último que tenga)"
+        type: string
+        default: estado-2
 
 permissions:
   contents: read # no puede escribir en el repositorio ni publicar nada
+  actions: read # bajar lo guardado por otra ejecución
 
 concurrency: compilar-cef
 
@@ -36,7 +46,20 @@ jobs:
         run: ./compilar.sh preparar
       - name: Pasar las pruebas de los guiones
         run: ./pruebas.sh
+      - name: Bajar lo guardado por otra ejecución
+        if: inputs.ejecucion != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.estado }}
+          run-id: ${{ inputs.ejecucion }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/estado
+      - name: Continuar con lo guardado
+        if: inputs.ejecucion != ''
+        run: ./compilar.sh continuar
+        env: { CLAVE_PARCHES: "${{ secrets.CLAVE_PARCHES }}" }
       - name: Descargar CEF y Chromium
+        if: inputs.ejecucion == ''
         run: ./compilar.sh descargar
         env: { CLAVE_PARCHES: "${{ secrets.CLAVE_PARCHES }}" }
       - &compilar
